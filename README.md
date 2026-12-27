@@ -12,6 +12,19 @@ This is an iOS port of [Vinyl for macOS](https://github.com/CycloneDraco/Vinyl)
 
 There are no usage limits or accounts beyond your own Spotify login.
 
+## Library, search and local music (this fork)
+
+Besides showing what's playing, Vinyl now has a real library: tap the screen,
+then **Library**. It reads the iPhone's Music library (including MP3s synced
+from your Mac), with Recently Played/Added, Albums, Artists, Songs, Genres,
+Playlists, search (your music and Apple Music, kept separate), a queue, and
+shuffle/repeat. See [docs/LIBRARY.md](docs/LIBRARY.md) for the architecture
+and iOS limits.
+
+**Swipe left** anywhere for the next song and **swipe right** for the previous one (or use the keys that appear when you tap the screen): the needle lifts to its rest, the record and sleeve slide away, the next ones slide in and the needle comes back down. **Swipe up** to bring up the crate (your whole library, sortable by History, Last Added or A to Z; settings and the Apple Music library are at its top), **swipe down** to put it away.
+
+Build locally with `scripts/build-ipa.sh`.
+
 ## Features
 
 - **Sleeve scene**, drawn natively and made for an always-on display: the cover

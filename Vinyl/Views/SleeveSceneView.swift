@@ -15,6 +15,7 @@ struct SleeveSceneView: View {
     @EnvironmentObject private var prefs: Preferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.sceneSwipe) private var swipe
 
     @State private var artwork: UIImage?
     /// Which artwork `artwork` and `palette` currently reflect.
@@ -40,23 +41,33 @@ struct SleeveSceneView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let layout = SleeveLayout(size: geo.size, captionSpace: prefs.showTrackInfo ? min(76, geo.size.height * 0.13) : 0)
+            // Landscape: only the sleeve and record, as large as they go.
+            let portrait = geo.size.height > geo.size.width
+            let showCaption = prefs.showTrackInfo && portrait
+            let layout = SleeveLayout(size: geo.size, captionSpace: showCaption ? min(210, geo.size.height * 0.28) : 0)
             ZStack(alignment: .topLeading) {
                 background
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
 
-                sleeve(layout)
-                record(layout)
+                // Only the sleeve and record travel with a swipe. The tonearm
+                // stays put (it lifts to its rest and comes back), the text fades.
+                ZStack(alignment: .topLeading) {
+                    sleeve(layout)
+                    record(layout)
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                .swipeEffect(swipe)
 
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     tonearm(layout, date: context.date)
                 }
 
-                if prefs.showTrackInfo {
+                if showCaption {
+                    // Well above the keys, so they never overlap the text.
                     caption
                         .frame(width: geo.size.width - 56, alignment: .leading)
-                        .position(x: geo.size.width / 2, y: geo.size.height - 44)
+                        .position(x: geo.size.width / 2, y: geo.size.height - min(176, layout.captionSpace * 0.84))
                 }
             }
             .coordinateSpace(.named(Self.stage))
@@ -186,7 +197,7 @@ struct SleeveSceneView: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in platterChanged(value, layout: layout) }
-                .onEnded { _ in platterEnded() }
+                .onEnded { value in platterEnded(translation: value.translation) }
         )
         .position(layout.discCenter)
         .accessibilityElement()
@@ -263,11 +274,28 @@ struct SleeveSceneView: View {
         platter = drag
     }
 
-    private func platterEnded() {
+    private func platterEnded(translation: CGSize) {
         guard let drag = platter else { return }
         platter = nil
         let now = Date()
         let angle = drag.startPlatterAngle + drag.turned
+
+        // A quick, straight, sideways flick across the record is a swipe to the
+        // next or previous song, not a scrub: hand the record back and skip.
+        let quick = now.timeIntervalSince(drag.startTime) < 0.6
+        if quick, abs(translation.width) > 110, abs(translation.height) < abs(translation.width) * 0.45 {
+            let ramp = spin.release(angle: angle, velocity: 0, toward: spinTarget, at: now)
+            keepSpinTimelineRunning(for: ramp)
+            NotificationCenter.default.post(name: .vinylSwipe, object: nil,
+                                            userInfo: ["forward": translation.width < 0])
+            return
+        }
+        if quick, translation.height < -120, abs(translation.width) < abs(translation.height) * 0.45 {
+            let ramp = spin.release(angle: angle, velocity: 0, toward: spinTarget, at: now)
+            keepSpinTimelineRunning(for: ramp)
+            NotificationCenter.default.post(name: .vinylOpenCrate, object: nil)
+            return
+        }
         let isTap = drag.travel < 10 && abs(drag.turned) < 4 && now.timeIntervalSince(drag.startTime) < 0.4
 
         // Release velocity (deg/s) from the last ~100 ms of movement.
@@ -340,11 +368,13 @@ struct SleeveSceneView: View {
     /// Changes only on events that move the arm noticeably.
     private var armMoveKey: String {
         [nowPlaying.now.track?.id ?? "", nowPlaying.now.state.rawValue, String(armParked),
-         String(pendingSeek?.position ?? -1), String(arm == nil), String(platter == nil)].joined(separator: "|")
+         String(pendingSeek?.position ?? -1), String(arm == nil), String(platter == nil), String(swipe.armUp)].joined(separator: "|")
     }
 
     private func armPose(_ layout: SleeveLayout, date: Date) -> (Double, Bool) {
         if let arm { return (arm.angle, true) }
+        // A record change: the needle goes back to its rest.
+        if swipe.armUp { return (layout.restAngle, false) }
         let now = nowPlaying.now
         let outer = layout.outerGroove, inner = layout.innerGroove
         guard now.track != nil else {
@@ -355,7 +385,7 @@ struct SleeveSceneView: View {
             }
             return (layout.restAngle, false)
         }
-        if now.state == .stopped || armParked { return (layout.restAngle, false) }
+        if now.state != .playing || armParked { return (layout.restAngle, false) }
         let progress = displayedProgress(at: date) ?? 0
         return (layout.armAngle(toRadius: outer - (outer - inner) * progress), now.state == .paused && platter == nil)
     }
@@ -457,18 +487,25 @@ struct SleeveSceneView: View {
     private var caption: some View {
         let track = nowPlaying.now.track
         let light = prefs.sleeveBackground == .light
-        return VStack(alignment: .leading, spacing: 3) {
-            Text(track?.title ?? "Vinyl")
-                .font(.system(.title3, design: .serif).weight(.semibold))
-            Text(track.map { [$0.artist, $0.album].filter { !$0.isEmpty }.joined(separator: " — ") }
-                 ?? (nowPlaying.hasAnySource ? "Play something in Spotify or Apple Music" : "Connect a player in Settings"))
-                .font(.subheadline)
-                .opacity(0.75)
+        let key = track?.id ?? "none"
+        // New song: the old text fades out and the new text fades in, in place.
+        return ZStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track?.title ?? "Vinyl")
+                    .font(.system(.title3, design: .default).weight(.bold))
+                Text(track.map { [$0.artist, $0.album].filter { !$0.isEmpty }.joined(separator: " — ") }
+                     ?? (nowPlaying.hasAnySource ? "Play something in Spotify or Apple Music" : "Connect a player in Settings"))
+                    .font(.subheadline)
+                    .opacity(0.65)
+            }
+            .id(key)
+            .transition(.opacity)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .lineLimit(1)
         .foregroundStyle(light ? Color.black : Color.white)
         .shadow(color: light ? .clear : .black.opacity(0.35), radius: 4)
-        .animation(.easeInOut(duration: 0.4), value: track?.id)
+        .animation(.easeInOut(duration: 0.45), value: key)
     }
 
     // MARK: Spin
@@ -477,7 +514,7 @@ struct SleeveSceneView: View {
 
     /// Degrees per second the motor drives the platter at.
     private var spinTarget: Double {
-        if reduceMotion { return 0 }
+        if reduceMotion || swipe.armUp { return 0 }
         return nowPlaying.now.state == .playing || idleSpinning ? SpinModel.thirtyThree : 0
     }
 
@@ -650,17 +687,22 @@ struct SleeveLayout {
     let discCenter: CGPoint
     let pivot: CGPoint
     let armLength: CGFloat
+    let captionSpace: CGFloat
 
     init(size: CGSize, captionSpace: CGFloat) {
+        self.captionSpace = captionSpace
         let w = size.width
         let h = max(1, size.height - captionSpace)
         if h <= w * 1.1 {
             // Sleeve + two-thirds of the record + room for the arm ≈ 1.84 sleeves wide.
-            let s = min(h * 0.8, w * 0.92 / 1.84)
+            // The arm's base stands above the record's top edge, so the pair
+            // sits a little low and a little smaller to keep it on screen.
+            let s = min((h - 34) / 1.23, w * 0.95 / 1.84)
+            let cy = 0.73 * s + 12
             let left = (w - 1.84 * s) / 2
             sleeve = s
-            sleeveCenter = CGPoint(x: left + s / 2, y: h / 2)
-            discCenter = CGPoint(x: left + 1.17 * s, y: h / 2)
+            sleeveCenter = CGPoint(x: left + s / 2, y: cy)
+            discCenter = CGPoint(x: left + 1.17 * s, y: cy)
         } else {
             let s = min(w * 0.70, h * 0.9 / 1.67)
             let top = (h - 1.67 * s) / 2

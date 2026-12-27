@@ -60,7 +60,7 @@ final class LiveActivityController {
         let snapshot = service.now
         let position = snapshot.position(at: Date())
         let duration = track.duration ?? 0
-        let state = VinylActivityAttributes.ContentState(
+        var state = VinylActivityAttributes.ContentState(
             title: track.title,
             artist: track.artist,
             album: track.album,
@@ -70,9 +70,13 @@ final class LiveActivityController {
             pausedPosition: position,
             source: track.source.displayName,
             device: snapshot.device,
-            artwork: artworkThumbnail(service.artworkPending ? nil : service.artworkFile)
+            artwork: artworkThumbnail(service.artworkPending ? nil : service.artworkFile),
+            shuffleOn: service.shuffleOn,
+            repeatMode: service.repeatMode == .all ? 1 : (service.repeatMode == .one ? 2 : 0),
+            spin: lastState?.spin ?? 0
         )
         if let lastState, activity?.activityState == .active, Self.isEquivalent(lastState, state) { return }
+        state.spin += 1
 
         let stale: Date = state.isPlaying && duration > 0
             ? state.endsAt.addingTimeInterval(8)

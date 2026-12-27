@@ -53,7 +53,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSSupportsLiveActivities: true
-        NSAppleMusicUsageDescription: Vinyl shows the song playing in Apple Music and lets you play, pause and skip it.
+        NSAppleMusicUsageDescription: Vinyl reads your Music library (including songs synced from your Mac) so you can browse and play it, and shows what is playing on the vinyl.
     # The shared keychain group is the only one listed, so it's the default
     # for every keychain item the app and widgets write.
     entitlements:
@@ -80,6 +80,7 @@ targets:
         CFBundleDisplayName: Vinyl
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppleMusicUsageDescription: The widget checks what is playing in Music so it can show the right record.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
@@ -94,12 +95,28 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
         SKIP_INSTALL: YES
 
+  VinylTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Vinyl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.cyclonedraco.vinyl.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   Vinyl:
     build:
       targets:
         Vinyl: all
         VinylWidgets: all
+        VinylTests: [test]
+    test:
+      targets:
+        - VinylTests
     run:
       config: Debug
     archive:

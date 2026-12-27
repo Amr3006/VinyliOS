@@ -45,3 +45,31 @@ struct PreviousTrackIntent: LiveActivityIntent {
         return .result()
     }
 }
+
+struct ToggleShuffleIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "Shuffle"
+    static var description = IntentDescription("Turns shuffle on or off.")
+
+    init() {}
+
+    func perform() async throws -> some IntentResult {
+        #if !WIDGET_EXTENSION
+        await PlaybackCommandCenter.toggleShuffle()
+        #endif
+        return .result()
+    }
+}
+
+struct CycleRepeatIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "Repeat"
+    static var description = IntentDescription("Cycles repeat: off, all, one.")
+
+    init() {}
+
+    func perform() async throws -> some IntentResult {
+        #if !WIDGET_EXTENSION
+        await PlaybackCommandCenter.cycleRepeat()
+        #endif
+        return .result()
+    }
+}

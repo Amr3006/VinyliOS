@@ -1,4 +1,5 @@
 import AppIntents
+import MediaPlayer
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -76,9 +77,12 @@ struct NowPlayingProvider: TimelineProvider {
             guard record.isPlaying, record.spins else {
                 // Playing: look again just after this song ends. Otherwise every
                 // 15 minutes. (The app also redraws widgets whenever it sees a change.)
-                let next = record.isPlaying && record.duration > 0
-                    ? max(now.addingTimeInterval(60), record.endsAt.addingTimeInterval(2))
-                    : now.addingTimeInterval(15 * 60)
+                // Playing: look again within a minute and a half (or when the song
+                // ends) so a song changed elsewhere shows up. Paused: every 5 minutes.
+                let next = record.isPlaying
+                    ? (record.duration > 0 ? min(now.addingTimeInterval(90), max(now.addingTimeInterval(20), record.endsAt.addingTimeInterval(2)))
+                                          : now.addingTimeInterval(90))
+                    : now.addingTimeInterval(5 * 60)
                 completion(Timeline(entries: [NowPlayingEntry(date: now, record: record)], policy: .after(next)))
                 return
             }
@@ -86,8 +90,8 @@ struct NowPlayingProvider: TimelineProvider {
             // Widgets can't run an animation continuously, but each new frame
             // may animate for up to 2 seconds. Frames 2 s apart, each turning
             // the record on at 33⅓ rpm with a linear 2 s animation, read as a
-            // steady spin. Two minutes of frames, then a fresh look at Spotify.
-            let end = record.duration > 0 ? min(record.endsAt, now.addingTimeInterval(120)) : now.addingTimeInterval(120)
+            // steady spin. 90 seconds of frames, then a fresh look at what's playing.
+            let end = record.duration > 0 ? min(record.endsAt, now.addingTimeInterval(90)) : now.addingTimeInterval(90)
             var entries: [NowPlayingEntry] = []
             var t = now
             while t <= end {
@@ -131,8 +135,14 @@ enum WidgetSource {
         let snapshot = NowPlayingSnapshot.load()
         let style = snapshot?.vinylStyle.flatMap(VinylStyle.init(rawValue:)) ?? .automatic
         var live = await spotifyRecord(at: date, style: style, reuse: snapshot)
-        live?.spins = snapshot?.widgetSpin ?? false
+        live?.spins = snapshot?.widgetSpin ?? true
         if let live, live.isPlaying { return live }
+        // Apple Music: ask the system player directly, so a song changed in the
+        // Music app is seen even though Vinyl isn't running.
+        if var apple = await appleMusicRecord(at: date, style: style, reuse: snapshot) {
+            apple.spins = snapshot?.widgetSpin ?? true
+            if apple.isPlaying || live == nil { return apple }
+        }
         if let snapshot, snapshot.isPlaying, snapshot.isCurrent(at: date) { return record(from: snapshot, at: date) }
         if let live { return live }
         guard var paused = snapshot else { return nil }
@@ -156,8 +166,43 @@ enum WidgetSource {
             artwork: snapshot.artwork.flatMap(UIImage.init(data:)), palette: palette,
             style: style.resolved(for: palette, albumKey: snapshot.albumKey)
         )
-        record.spins = snapshot.widgetSpin ?? false
+        record.spins = snapshot.widgetSpin ?? true
         return record
+    }
+
+    /// The system music player, when this widget is allowed to see it.
+    /// (If iOS doesn't grant the widget access to the Music library, this is
+    /// nil and the note the app left is used instead.)
+    private static func appleMusicRecord(at date: Date, style: VinylStyle, reuse snapshot: NowPlayingSnapshot?) async -> WidgetRecord? {
+        await MainActor.run { () -> WidgetRecord? in
+            guard MPMediaLibrary.authorizationStatus() == .authorized else { return nil }
+            let player = MPMusicPlayerController.systemMusicPlayer
+            guard let item = player.nowPlayingItem else { return nil }
+
+            let id = "am:\(item.persistentID)"
+            let title = item.title ?? ""
+            let artist = item.artist ?? ""
+            let album = item.albumTitle ?? ""
+            let who = (item.albumArtist?.isEmpty == false ? item.albumArtist! : artist)
+            let albumKey = "applemusic|\(who)|\(album.isEmpty ? title : album)".lowercased()
+
+            var artworkData: Data?
+            if let snapshot, snapshot.trackID == id, let cached = snapshot.artwork {
+                artworkData = cached
+            } else {
+                artworkData = item.artwork?.image(at: CGSize(width: 300, height: 300))?.jpegData(compressionQuality: 0.82)
+            }
+            let palette = artworkData.flatMap(AlbumPalette.extract(fromData:)) ?? .neutral
+            let current = player.currentPlaybackTime
+            let position = current.isFinite ? max(0, current) : 0
+            return WidgetRecord(
+                title: title, artist: artist, album: album, albumKey: albumKey, source: "Apple Music",
+                device: nil, isPlaying: player.playbackState == .playing,
+                startedAt: date.addingTimeInterval(-position), duration: item.playbackDuration,
+                pausedPosition: position, artwork: artworkData.flatMap(UIImage.init(data:)), palette: palette,
+                style: style.resolved(for: palette, albumKey: albumKey)
+            )
+        }
     }
 
     private static func spotifyRecord(at date: Date, style: VinylStyle, reuse snapshot: NowPlayingSnapshot?) async -> WidgetRecord? {
@@ -228,7 +273,7 @@ struct NowPlayingWidget: Widget {
             NowPlayingWidgetView(entry: entry)
         }
         .configurationDisplayName("Now Playing")
-        .description("The record on your turntable, pressed in the album's colours, with play, pause and skip.")
+        .description("A big record, turning, in the album's colours. Just the cover, the record and the song.")
         .supportedFamilies([
             .systemSmall, .systemMedium, .systemLarge, .systemExtraLarge,
             .accessoryCircular, .accessoryRectangular, .accessoryInline,
@@ -280,32 +325,35 @@ struct RoomBackground: View {
     }
 }
 
-/// The sleeve in front with its record slid out to the right, as in the app.
-struct SleeveAndRecord: View {
+/// The record, big, always turning, with a soft sheen that stays still.
+struct RecordDisc: View {
     let record: WidgetRecord
-    /// The sleeve's side; the whole thing is about 1.6× as wide.
-    let size: CGFloat
+    let diameter: CGFloat
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            disc
-                .frame(width: size * 0.96, height: size * 0.96)
+        ZStack {
+            face
+                .frame(width: diameter, height: diameter)
                 .rotationEffect(.degrees(record.angle))
                 // Between spin frames, turn smoothly for the whole 2 s gap.
                 .animation(record.spins && record.isPlaying ? .linear(duration: WidgetSource.frameInterval) : nil, value: record.angle)
-                .shadow(color: .black.opacity(0.35), radius: size * 0.04, x: size * 0.01, y: size * 0.02)
-            .offset(x: size * 0.6)
-            Cover(image: record.artwork, size: size)
+            // Light from the room: it doesn't turn with the record.
+            Circle()
+                .fill(AngularGradient(
+                    colors: [.clear, .white.opacity(0.17), .clear, .clear, .white.opacity(0.10), .clear, .clear],
+                    center: .center, angle: .degrees(-40)))
+                .frame(width: diameter, height: diameter)
+                .allowsHitTesting(false)
         }
-        .frame(width: size * 1.58, height: size, alignment: .leading)
+        .shadow(color: .black.opacity(0.42), radius: diameter * 0.045, x: diameter * 0.01, y: diameter * 0.03)
     }
 
     @ViewBuilder
-    private var disc: some View {
+    private var face: some View {
         if let image = record.recordImage {
             Image(uiImage: image).resizable()
         } else {
-            RecordFace(diameter: size * 0.96, style: record.style, palette: record.palette, artwork: record.artwork,
+            RecordFace(diameter: diameter, style: record.style, palette: record.palette, artwork: record.artwork,
                        labelStyle: .picture, title: record.title, artist: record.artist, seed: record.seed)
         }
     }
@@ -370,90 +418,59 @@ struct WidgetProgress: View {
     }
 }
 
-struct PlayPauseButton: View {
-    let record: WidgetRecord
-    let size: CGFloat
-
-    var body: some View {
-        Button(intent: TogglePlaybackIntent()) {
-            Image(systemName: record.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: size * 0.42, weight: .semibold))
-                .frame(width: size, height: size)
-                .background(.white.opacity(0.2), in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .accessibilityLabel(record.isPlaying ? "Pause" : "Play")
-    }
-}
-
-struct WidgetControls: View {
-    let record: WidgetRecord
-    var size: CGFloat = 36
-
-    var body: some View {
-        HStack(spacing: size * 0.5) {
-            Button(intent: PreviousTrackIntent()) {
-                Image(systemName: "backward.fill").font(.system(size: size * 0.42)).frame(width: size, height: size)
-            }
-            .accessibilityLabel("Previous")
-            PlayPauseButton(record: record, size: size * 1.15)
-            Button(intent: NextTrackIntent()) {
-                Image(systemName: "forward.fill").font(.system(size: size * 0.42)).frame(width: size, height: size)
-            }
-            .accessibilityLabel("Next")
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white)
-    }
-}
-
+/// Small: a big record bleeding off the top right, the cover tucked in the
+/// corner, the song at the bottom.
 struct SmallWidget: View {
     let record: WidgetRecord
 
     var body: some View {
         GeometryReader { geo in
-            let side = geo.size.width
-            VStack(alignment: .leading, spacing: 0) {
-                SleeveAndRecord(record: record, size: side * 0.48)
-                    .padding(.top, side * 0.09)
-                Spacer(minLength: 4)
-                HStack(alignment: .bottom, spacing: 6) {
+            let w = geo.size.width, h = geo.size.height
+            ZStack(alignment: .topLeading) {
+                RecordDisc(record: record, diameter: w * 1.0)
+                    .position(x: w * 0.66, y: h * 0.40)
+                LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: UnitPoint(x: 0.5, y: 0.55), endPoint: .bottom)
+                    .allowsHitTesting(false)
+                Cover(image: record.artwork, size: w * 0.25)
+                    .padding(w * 0.075)
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: 0)
                     TrackText(record: record, titleFont: .subheadline.weight(.semibold))
                         .font(.caption)
-                    Spacer(minLength: 0)
-                    PlayPauseButton(record: record, size: side * 0.2)
                 }
+                .padding(.horizontal, w * 0.085)
+                .padding(.bottom, w * 0.075)
             }
-            .padding(.horizontal, side * 0.09)
-            .padding(.bottom, side * 0.08)
+            .frame(width: w, height: h, alignment: .topLeading)
         }
     }
 }
 
+/// Medium: the record fills the right half and bleeds off the edge.
 struct MediumWidget: View {
     let record: WidgetRecord
 
     var body: some View {
         GeometryReader { geo in
-            let h = geo.size.height
-            HStack(spacing: h * 0.1) {
-                SleeveAndRecord(record: record, size: h * 0.72)
-                VStack(alignment: .leading, spacing: 4) {
-                    SourceLine(record: record)
-                    TrackText(record: record)
-                    Spacer(minLength: 2)
-                    WidgetProgress(record: record).tint(.white)
-                    WidgetControls(record: record, size: h * 0.17)
-                        .frame(maxWidth: .infinity)
+            let w = geo.size.width, h = geo.size.height
+            let d = h * 1.16
+            ZStack(alignment: .leading) {
+                RecordDisc(record: record, diameter: d)
+                    .position(x: w - d * 0.41, y: h * 0.5)
+                VStack(alignment: .leading, spacing: 0) {
+                    Cover(image: record.artwork, size: h * 0.30)
+                    Spacer(minLength: 6)
+                    TrackText(record: record, titleFont: .title3.weight(.bold), lines: 2)
                 }
+                .padding(h * 0.12)
+                .frame(width: max(80, w - d * 0.86), height: h, alignment: .leading)
             }
-            .padding(h * 0.12)
+            .frame(width: w, height: h, alignment: .leading)
         }
     }
 }
 
+/// Large: a huge record, the cover on its lower corner, the song underneath.
 struct LargeWidget: View {
     let record: WidgetRecord
     let wide: Bool
@@ -462,35 +479,38 @@ struct LargeWidget: View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
             if wide {
-                // iPad extra large: the turntable on the left, the song on the right.
-                HStack(spacing: w * 0.05) {
-                    SleeveAndRecord(record: record, size: h * 0.74)
-                    info(controlSize: h * 0.12, titleLines: 2)
+                // iPad extra large: the record on the left, the song on the right.
+                let d = h * 0.92
+                HStack(spacing: w * 0.04) {
+                    RecordDisc(record: record, diameter: d)
+                        .frame(width: d, height: h)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Cover(image: record.artwork, size: h * 0.24)
+                        Spacer(minLength: 8)
+                        TrackText(record: record, titleFont: .largeTitle.weight(.bold), lines: 3)
+                    }
+                    .padding(.vertical, h * 0.1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(h * 0.11)
+                .padding(.leading, w * 0.02)
+                .padding(.trailing, w * 0.04)
             } else {
-                // Budget: art 40%, controls ~10%, the rest text, progress and
-                // breathing room, so nothing is ever pushed off the bottom.
-                VStack(alignment: .leading, spacing: h * 0.035) {
-                    SleeveAndRecord(record: record, size: min(h * 0.4, w * 0.55))
-                        .frame(maxWidth: .infinity)
-                    info(controlSize: h * 0.085, titleLines: 1)
+                let d = min(w * 1.02, h * 0.72)
+                let s = w * 0.26
+                ZStack(alignment: .topLeading) {
+                    RecordDisc(record: record, diameter: d)
+                        .position(x: w / 2, y: d / 2 + h * 0.025)
+                    Cover(image: record.artwork, size: s)
+                        .position(x: w * 0.085 + s / 2, y: h * 0.025 + d - s * 0.32)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 0)
+                        TrackText(record: record, titleFont: .title2.weight(.bold), lines: 2)
+                    }
+                    .padding(.horizontal, w * 0.085)
+                    .padding(.bottom, w * 0.075)
                 }
-                .padding(.horizontal, w * 0.08)
-                .padding(.top, h * 0.07)
-                .padding(.bottom, h * 0.05)
+                .frame(width: w, height: h, alignment: .topLeading)
             }
-        }
-    }
-
-    private func info(controlSize: CGFloat, titleLines: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SourceLine(record: record)
-            TrackText(record: record, titleFont: .title3.weight(.bold), lines: titleLines)
-            Spacer(minLength: 0)
-            WidgetProgress(record: record).tint(.white)
-            WidgetControls(record: record, size: controlSize)
-                .frame(maxWidth: .infinity)
         }
     }
 }

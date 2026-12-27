@@ -157,7 +157,7 @@ final class Preferences: ObservableObject {
         showClock = defaults.bool(forKey: Keys.clock)
         pixelShift = defaults.bool(forKey: Keys.pixelShift)
         liveActivity = defaults.bool(forKey: Keys.liveActivity)
-        widgetSpin = defaults.bool(forKey: Keys.widgetSpin)
+        widgetSpin = defaults.object(forKey: Keys.widgetSpin) as? Bool ?? true
         source = SourcePreference(rawValue: defaults.string(forKey: Keys.source) ?? "") ?? .automatic
         appleMusicEnabled = defaults.bool(forKey: Keys.appleMusic)
         energy = EnergyMode(rawValue: defaults.string(forKey: Keys.energy) ?? "") ?? .automatic

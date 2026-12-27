@@ -1,100 +1,91 @@
 import SwiftUI
 
-/// Track info, a scrubber and transport buttons. Appears on tap, hides itself.
+/// Transport keys only: PLAY on the left, previous and next on the right, like
+/// a little deck. Appears on tap, hides itself. Previous and next play the
+/// record-change animation (the needle lifts, the record and sleeve slide away,
+/// the next ones come in and the needle goes back down).
 struct ControlsOverlay: View {
     @EnvironmentObject private var nowPlaying: NowPlayingService
     let visible: Bool
-    let openCrate: () -> Void
-    let openSettings: () -> Void
+    let skip: (SwipeDirection) -> Void
     /// Any touch here keeps the overlay up a little longer.
     let interacted: () -> Void
 
     var body: some View {
         VStack {
-            HStack(spacing: 12) {
-                Spacer()
-                Button(action: { interacted(); openCrate() }) {
-                    Label("Crate", systemImage: "square.grid.2x2.fill")
-                        .font(.headline)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
-                .accessibilityLabel("Crate: your albums")
-                Button(action: { interacted(); openSettings() }) {
-                    Image(systemName: "gearshape.fill")
-                        .font(.title3)
-                        .padding(12)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
-                .accessibilityLabel("Settings")
-            }
-            .padding(.horizontal, 22)
-            .padding(.top, 18)
-
             Spacer()
-
-            VStack(spacing: 14) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(nowPlaying.now.track?.title ?? "Nothing playing")
-                            .font(.headline)
-                        Text(subtitle)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+            HStack(alignment: .top) {
+                VStack(spacing: 7) {
+                    Button {
+                        interacted()
+                        Haptics.lift()
+                        Task { await nowPlaying.perform(.toggle) }
+                    } label: {
+                        Image(systemName: playing ? "pause.fill" : "play.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(width: 66, height: 46)
                     }
-                    .lineLimit(1)
-                    Spacer(minLength: 12)
+                    .buttonStyle(DeckKeyStyle())
+                    .accessibilityLabel(playing ? "Pause" : "Play")
+                    Text(playing ? "PAUSE" : "PLAY")
+                        .font(.system(size: 9, weight: .semibold))
+                        .tracking(1.4)
+                        .foregroundStyle(.white.opacity(0.55))
                 }
-
-                if let duration = nowPlaying.now.track?.duration, duration > 0 {
-                    Scrubber(duration: duration, interacted: interacted)
+                Spacer()
+                HStack(spacing: 12) {
+                    Button {
+                        interacted()
+                        skip(.previous)
+                    } label: {
+                        Image(systemName: "backward.end.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 58, height: 46)
+                    }
+                    .buttonStyle(DeckKeyStyle())
+                    .accessibilityLabel("Previous")
+                    Button {
+                        interacted()
+                        skip(.next)
+                    } label: {
+                        Image(systemName: "forward.end.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 58, height: 46)
+                    }
+                    .buttonStyle(DeckKeyStyle())
+                    .accessibilityLabel("Next")
                 }
-
-                HStack(spacing: 44) {
-                    transportButton("backward.fill", label: "Previous") { await nowPlaying.perform(.previous) }
-                    transportButton(nowPlaying.now.state == .playing ? "pause.fill" : "play.fill",
-                                    label: nowPlaying.now.state == .playing ? "Pause" : "Play",
-                                    size: .largeTitle) { await nowPlaying.perform(.toggle) }
-                    transportButton("forward.fill", label: "Next") { await nowPlaying.perform(.next) }
-                }
-                .disabled(nowPlaying.now.track == nil && nowPlaying.activeSource == nil && !nowPlaying.hasAnySource)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 18)
-            .frame(maxWidth: 620)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .padding(.horizontal, 20)
-            .padding(.bottom, 24)
+            .padding(.horizontal, 28)
+            .padding(.bottom, 30)
+            .disabled(nowPlaying.now.track == nil && nowPlaying.activeSource == nil && !nowPlaying.hasAnySource)
         }
         .foregroundStyle(.white)
     }
 
-    private var subtitle: String {
-        guard let track = nowPlaying.now.track else {
-            return nowPlaying.hasAnySource ? "Start something in Spotify or Apple Music" : "Connect a player in Settings"
-        }
-        var parts = [track.artist]
-        if let device = nowPlaying.now.device, !device.isEmpty {
-            parts.append("\(track.source.displayName) on \(device)")
-        } else {
-            parts.append(track.source.displayName)
-        }
-        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
-    }
+    private var playing: Bool { nowPlaying.now.state == .playing }
+}
 
-    private func transportButton(_ symbol: String, label: String, size: Font = .title2, action: @escaping () async -> Void) -> some View {
-        Button {
-            interacted()
-            Task { await action() }
-        } label: {
-            Image(systemName: symbol)
-                .font(size)
-                .frame(width: 54, height: 54)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+/// A dark, slightly raised key that sinks when pressed.
+struct DeckKeyStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        configuration.label
+            .foregroundStyle(.white.opacity(pressed ? 0.7 : 0.95))
+            .background {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LinearGradient(colors: pressed ? [Color(white: 0.13), Color(white: 0.17)]
+                                                         : [Color(white: 0.27), Color(white: 0.15)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(LinearGradient(colors: [.white.opacity(pressed ? 0.05 : 0.2), .black.opacity(0.45)],
+                                                         startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                    }
+                    .shadow(color: .black.opacity(0.55), radius: pressed ? 1 : 5, y: pressed ? 1 : 3)
+            }
+            .offset(y: pressed ? 1.5 : 0)
+            .animation(.easeOut(duration: 0.1), value: pressed)
     }
 }
 

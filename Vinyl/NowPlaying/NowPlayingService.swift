@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import MediaPlayer
 import os
 
 enum PlaybackCommand {
@@ -19,6 +20,11 @@ final class NowPlayingService: ObservableObject {
     @Published private(set) var recent: [RecentAlbum] = []
     /// A short message to show briefly (e.g. "Spotify needs Premium for controls").
     @Published var notice: String?
+    /// The songs Vinyl last queued from the Library (the system player doesn't
+    /// let apps read back its queue, so this is Vinyl's own copy).
+    @Published private(set) var queue: [MPMediaItem] = []
+    @Published private(set) var shuffleOn = false
+    @Published private(set) var repeatMode: MPMusicRepeatMode = .none
 
     private let prefs = Preferences.shared
     private let spotifyAuth = SpotifyAuth.shared
@@ -196,6 +202,7 @@ final class NowPlayingService: ObservableObject {
     // MARK: Combining
 
     private func recompute() {
+        syncModes()
         let apple = appleMusic.snapshot
         // Whichever player started most recently wins when both are playing.
         for (source, snap) in [(PlayerSource.spotify, spotify), (.appleMusic, apple)] {
@@ -261,6 +268,100 @@ final class NowPlayingService: ObservableObject {
         if let data = try? JSONEncoder().encode(recent) {
             UserDefaults.standard.set(data, forKey: "recentAlbums")
         }
+    }
+
+    // MARK: Swipe to skip
+
+    /// Skips and waits (briefly) for the new song and its cover, so the scene
+    /// can slide the next record in. False when the song didn't change (end of
+    /// the queue, a single song, nothing playing).
+    func skip(_ direction: SwipeDirection) async -> Bool {
+        let before = now.track?.id
+        if direction == .previous, now.track?.source == .appleMusic {
+            appleMusic.previousTrack()
+        } else {
+            await perform(direction == .next ? .next : .previous)
+        }
+        var changed = false
+        for _ in 0..<20 {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            if let id = now.track?.id, id != before { changed = true; break }
+        }
+        guard changed else { return false }
+        for _ in 0..<14 {
+            if !artworkPending { break }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000) // the scene decodes the cover
+        return true
+    }
+
+    // MARK: Library playback
+
+    /// Plays songs from the Music library (synced MP3s, purchases, Apple Music
+    /// library items) through the system player, so Lock Screen, headphones,
+    /// CarPlay and the Music app all stay in step.
+    @discardableResult
+    func playLocal(_ items: [MPMediaItem], startingAt index: Int = 0, shuffle: Bool = false) -> Bool {
+        prepareLocalPlayback()
+        guard appleMusic.playItems(items, startingAt: index, shuffle: shuffle) else {
+            notice = "Allow access to your music in Settings to play songs."
+            return false
+        }
+        queue = items
+        shuffleOn = shuffle
+        return true
+    }
+
+    /// Plays Apple Music catalog songs by store ID (needs a subscription).
+    @discardableResult
+    func playStore(ids: [String]) -> Bool {
+        prepareLocalPlayback()
+        guard appleMusic.playStoreIDs(ids) else {
+            notice = "Couldn't start Apple Music."
+            return false
+        }
+        queue = []
+        shuffleOn = false
+        return true
+    }
+
+    func enqueue(_ items: [MPMediaItem], next: Bool) {
+        prepareLocalPlayback()
+        guard appleMusic.queueInsert(items, next: next) else { return }
+        if next {
+            let at = min(max(0, appleMusic.queueIndex + 1), queue.count)
+            queue.insert(contentsOf: items, at: at)
+        } else {
+            queue.append(contentsOf: items)
+        }
+        notice = next ? "Playing next" : "Added to queue"
+    }
+
+    func jump(to item: MPMediaItem) { appleMusic.jump(to: item) }
+
+    func toggleShuffle() {
+        if !appleMusic.isRunning { appleMusic.start() }
+        appleMusic.setShuffle(!appleMusic.shuffleOn)
+        syncModes()
+    }
+
+    func cycleRepeat() {
+        if !appleMusic.isRunning { appleMusic.start() }
+        appleMusic.setRepeat(LibraryFormat.nextRepeat(appleMusic.repeatMode))
+        syncModes()
+    }
+
+    private func prepareLocalPlayback() {
+        if !prefs.appleMusicEnabled { prefs.appleMusicEnabled = true }
+        if prefs.source == .spotify { prefs.source = .automatic }
+        if !appleMusic.isRunning { appleMusic.start() }
+    }
+
+    private func syncModes() {
+        let s = appleMusic.shuffleOn, r = appleMusic.repeatMode
+        if s != shuffleOn { shuffleOn = s }
+        if r != repeatMode { repeatMode = r }
     }
 
     // MARK: Commands
@@ -389,6 +490,21 @@ final class NowPlayingService: ObservableObject {
 /// Entry point for the Live Activity buttons (see `PlaybackIntents.swift`).
 @MainActor
 enum PlaybackCommandCenter {
+    /// Shuffle / repeat buttons on the Live Activity (Apple Music's player).
+    static func toggleShuffle() async {
+        let service = NowPlayingService.shared
+        service.toggleShuffle()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        await LiveActivityController.shared.sync()
+    }
+
+    static func cycleRepeat() async {
+        let service = NowPlayingService.shared
+        service.cycleRepeat()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        await LiveActivityController.shared.sync()
+    }
+
     static func perform(_ command: PlaybackCommand) async {
         let service = NowPlayingService.shared
         // Launched in the background just for this: learn what's playing first,

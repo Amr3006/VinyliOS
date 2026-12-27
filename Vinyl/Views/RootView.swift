@@ -10,7 +10,7 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum Sheet: String, Identifiable {
-        case settings, crate
+        case settings, crate, library
         var id: String { rawValue }
     }
 
@@ -18,12 +18,21 @@ struct RootView: View {
     @State private var sheet: Sheet?
     @State private var hideTask: Task<Void, Never>?
     @State private var shift = CGSize.zero
+    @State private var swipeOffset: CGFloat = 0
+    @State private var swiping = false
+    @State private var armUp = false
+    @State private var stageWidth: CGFloat = 400
+    @State private var isLandscape = false
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             stage
+                .environment(\.sceneSwipe, SceneSwipe(offset: swipeOffset, width: stageWidth, armUp: armUp))
+                // The web-rendered scenes draw their own background, so they move whole.
+                .modifier(WholeStageSwipe(active: prefs.scene.usesRenderer,
+                                          swipe: SceneSwipe(offset: swipeOffset, width: stageWidth, armUp: armUp)))
                 .offset(prefs.pixelShift ? shift : .zero)
                 .ignoresSafeArea()
 
@@ -46,10 +55,11 @@ struct RootView: View {
 
             // Only while shown: hidden, it still ticked its progress bar (and the
             // blur behind it) twice a second.
-            if showControls {
+            // Portrait: the keys stay on screen. Landscape: just the record and
+            // sleeve, driven by swipes.
+            if !isLandscape {
                 ControlsOverlay(visible: true,
-                                openCrate: { sheet = .crate },
-                                openSettings: { sheet = .settings },
+                                skip: { commitSwipe($0) },
                                 interacted: scheduleHide)
                 .transition(.opacity)
             }
@@ -63,19 +73,54 @@ struct RootView: View {
                     }
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: showControls)
+        .animation(.easeInOut(duration: 0.25), value: isLandscape)
         .animation(.easeInOut(duration: 0.3), value: nowPlaying.notice)
         .animation(.easeInOut(duration: 0.3), value: nowPlaying.hasAnySource)
         .contentShape(Rectangle())
         .onTapGesture { toggleControls() }
+        // Swipe left for the next song, right for the previous one. The record
+        // follows your finger; let go past the threshold and it slides away.
         .gesture(
-            DragGesture(minimumDistance: 40)
-                .onEnded { value in
+            DragGesture(minimumDistance: 16)
+                .onChanged { value in
+                    guard !swiping else { return }
                     let dx = value.translation.width, dy = value.translation.height
-                    guard abs(dx) > abs(dy) * 1.5, abs(dx) > 80 else { return }
-                    Task { await nowPlaying.perform(dx < 0 ? .next : .previous) }
+                    guard abs(dx) > abs(dy) * 1.2 else { return }
+                    swipeOffset = dx * 0.85
+                }
+                .onEnded { value in
+                    guard !swiping else { return }
+                    let dx = value.translation.width, dy = value.translation.height
+                    let flung = abs(value.predictedEndTranslation.width) > 240
+                    if abs(dx) > abs(dy) * 1.5, abs(dx) > 90 || (abs(dx) > 40 && flung) {
+                        commitSwipe(dx < 0 ? .next : .previous)
+                    } else if abs(dy) > abs(dx) * 1.5, dy < -90 || value.predictedEndTranslation.height < -260 {
+                        // Swipe up: the crate comes up from below.
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { swipeOffset = 0 }
+                        sheet = .crate
+                    } else {
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { swipeOffset = 0 }
+                    }
                 }
         )
+        .onReceive(NotificationCenter.default.publisher(for: .vinylOpenCrate)) { _ in sheet = .crate }
+        .onReceive(NotificationCenter.default.publisher(for: .vinylSwipe)) { note in
+            let forward = (note.userInfo?["forward"] as? Bool) ?? true // swiped left
+            commitSwipe(forward ? .next : .previous)
+        }
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        stageWidth = geo.size.width
+                        isLandscape = geo.size.width > geo.size.height
+                    }
+                    .onChange(of: geo.size) { _, size in
+                        stageWidth = size.width
+                        isLandscape = size.width > size.height
+                    }
+            }
+        }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .sheet(item: presented(.settings)) { _ in
@@ -83,6 +128,11 @@ struct RootView: View {
                 .environmentObject(prefs)
                 .environmentObject(nowPlaying)
                 .environmentObject(spotify)
+        }
+        .fullScreenCover(item: presented(.library)) { _ in
+            LibraryView()
+                .environmentObject(prefs)
+                .environmentObject(nowPlaying)
         }
         // The shelf gets the whole screen.
         .fullScreenCover(item: presented(.crate)) { _ in
@@ -109,6 +159,55 @@ struct RootView: View {
             )
         } else {
             SleeveSceneView()
+        }
+    }
+
+    /// The needle lifts to its rest, the record and sleeve slide out, the next
+    /// ones slide in from the other side, and the needle comes back down.
+    /// (Swiped left or pressed next: the old pair leaves to the left.)
+    private func commitSwipe(_ direction: SwipeDirection) {
+        guard !swiping, nowPlaying.now.track != nil else {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { swipeOffset = 0 }
+            return
+        }
+        swiping = true
+        let exit: CGFloat = direction == .next ? -1 : 1
+        let wasPlaying = nowPlaying.now.state == .playing
+        Task { @MainActor in
+            defer { swiping = false }
+            let far = max(stageWidth, 300) * 1.15
+
+            if reduceMotion {
+                _ = await nowPlaying.skip(direction)
+                swipeOffset = 0
+                return
+            }
+
+            // 1. Needle up and away, record slowing, pair sliding off.
+            Haptics.lift()
+            armUp = true
+            if wasPlaying { Task { await nowPlaying.perform(.pause) } }
+            withAnimation(.easeIn(duration: 0.3).delay(0.12)) { swipeOffset = exit * far }
+            try? await Task.sleep(nanoseconds: 520_000_000)
+
+            // 2. Next song, while the deck is empty (its text fades in place).
+            let changed = await nowPlaying.skip(direction)
+
+            // 3. The next pair comes in from the other side and settles.
+            if changed {
+                var jump = Transaction()
+                jump.disablesAnimations = true
+                withTransaction(jump) { swipeOffset = -exit * far }
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+            withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) { swipeOffset = 0 }
+            try? await Task.sleep(nanoseconds: 560_000_000)
+
+            // 4. Needle down on the record; it starts to turn and play.
+            armUp = false
+            Haptics.drop(intensity: 0.8)
+            if wasPlaying { await nowPlaying.perform(.play) }
+            try? await Task.sleep(nanoseconds: 500_000_000)
         }
     }
 
@@ -209,7 +308,7 @@ struct OnboardingCard: View {
                 .font(.system(size: 40, weight: .light))
             Text("Put a record on")
                 .font(.system(.title2, design: .serif).weight(.semibold))
-            Text("Vinyl shows what you're playing in Spotify (on any device) or Apple Music (on this one).")
+            Text("Vinyl plays the music on this iPhone (including songs synced from your Mac), Apple Music, and shows Spotify from any device.")
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
@@ -233,7 +332,7 @@ struct OnboardingCard: View {
                         }
                     }
                 } label: {
-                    Label("Use Apple Music", systemImage: "music.note")
+                    Label("Use my Music library", systemImage: "music.note")
                         .frame(maxWidth: 260)
                 }
                 .buttonStyle(.bordered)
@@ -254,5 +353,16 @@ struct OnboardingCard: View {
         .padding(28)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .padding(24)
+    }
+}
+
+/// Moves the whole stage with a swipe (used only for the web-rendered scenes).
+private struct WholeStageSwipe: ViewModifier {
+    let active: Bool
+    let swipe: SceneSwipe
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active { content.swipeEffect(swipe) } else { content }
     }
 }

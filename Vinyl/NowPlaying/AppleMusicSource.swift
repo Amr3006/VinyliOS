@@ -10,7 +10,7 @@ final class AppleMusicSource {
     var onChange: (() -> Void)?
     private(set) var snapshot: PlayerSnapshot = .stopped
 
-    private var player: MPMusicPlayerController?
+    private(set) var player: MPMusicPlayerController?
     private var observers: [NSObjectProtocol] = []
     private var pollTask: Task<Void, Never>?
 
@@ -167,7 +167,7 @@ final class AppleMusicSource {
         refreshSoon()
     }
 
-    private func refreshSoon() {
+    func refreshSoon() {
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
             self?.refresh()

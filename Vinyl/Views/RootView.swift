@@ -146,6 +146,8 @@ struct RootView: View {
             prefs.hasLaunchedBefore = true
         }
         .onChange(of: scenePhase) { _, phase in applyPhase(phase) }
+        .onChange(of: prefs.liveActivity) { _, _ in LiveActivityController.shared.scheduleSync() }
+        .onChange(of: prefs.musicLiveActivity) { _, _ in LiveActivityController.shared.scheduleSync() }
         .onChange(of: prefs.keepAwake) { _, _ in applyPhase(scenePhase) }
         .task { await runPixelShift() }
     }

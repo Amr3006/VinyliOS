@@ -117,6 +117,7 @@ final class Preferences: ObservableObject {
 
     @Published var widgetSpin: Bool { didSet { defaults.set(widgetSpin, forKey: Keys.widgetSpin); WidgetBridge.publish() } }
     @Published var liveActivity: Bool { didSet { defaults.set(liveActivity, forKey: Keys.liveActivity) } }
+    @Published var musicLiveActivity: Bool { didSet { defaults.set(musicLiveActivity, forKey: Keys.musicLiveActivity) } }
     @Published var source: SourcePreference { didSet { defaults.set(source.rawValue, forKey: Keys.source) } }
     @Published var appleMusicEnabled: Bool { didSet { defaults.set(appleMusicEnabled, forKey: Keys.appleMusic) } }
     @Published var energy: EnergyMode { didSet { defaults.set(energy.rawValue, forKey: Keys.energy) } }
@@ -157,6 +158,7 @@ final class Preferences: ObservableObject {
         showClock = defaults.bool(forKey: Keys.clock)
         pixelShift = defaults.bool(forKey: Keys.pixelShift)
         liveActivity = defaults.bool(forKey: Keys.liveActivity)
+        musicLiveActivity = defaults.bool(forKey: Keys.musicLiveActivity)
         widgetSpin = defaults.object(forKey: Keys.widgetSpin) as? Bool ?? true
         source = SourcePreference(rawValue: defaults.string(forKey: Keys.source) ?? "") ?? .automatic
         appleMusicEnabled = defaults.bool(forKey: Keys.appleMusic)
@@ -176,6 +178,7 @@ final class Preferences: ObservableObject {
         static let clock = "showClock"
         static let pixelShift = "pixelShift"
         static let liveActivity = "liveActivity"
+        static let musicLiveActivity = "musicLiveActivity"
         static let widgetSpin = "widgetSpin"
         static let source = "source"
         static let appleMusic = "appleMusicEnabled"

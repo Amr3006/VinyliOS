@@ -45,7 +45,9 @@ final class LiveActivityController {
     func sync() async {
         let prefs = Preferences.shared
         let service = NowPlayingService.shared
-        guard prefs.liveActivity, isSupported else {
+        // Music owns the system Now Playing session, including for synced tracks.
+        let useSystemPlayerOnly = service.now.track?.source == .appleMusic && !prefs.musicLiveActivity
+        guard prefs.liveActivity, isSupported, !useSystemPlayerOnly else {
             await endAll()
             return
         }
@@ -83,7 +85,7 @@ final class LiveActivityController {
             : Date().addingTimeInterval(30 * 60)
         let content = ActivityContent(state: state, staleDate: stale)
 
-        if let activity, activity.activityState == .active {
+        if let activity, activity.activityState == .active || activity.activityState == .stale {
             await activity.update(content)
             lastState = state
         } else {

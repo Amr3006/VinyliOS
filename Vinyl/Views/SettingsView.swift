@@ -169,13 +169,16 @@ struct SettingsView: View {
 
     private var liveActivitySection: some View {
         Section {
-            Toggle("Live Activity", isOn: $prefs.liveActivity)
+            Toggle("Vinyl Live Activity", isOn: $prefs.liveActivity)
                 .disabled(!LiveActivityController.shared.isSupported && !prefs.liveActivity)
+            if prefs.liveActivity && LiveActivityController.shared.isSupported {
+                Toggle("Also Show for Music", isOn: $prefs.musicLiveActivity)
+            }
         } header: {
-            Text("Lock Screen")
+            Text("Lock Screen & Dynamic Island")
         } footer: {
             if LiveActivityController.shared.isSupported {
-                Text("Shows the record on the Lock Screen and in the Dynamic Island, with play, pause and skip. It updates live while Vinyl is open. When Vinyl is closed, the progress bar keeps running to the end of the song; open Vinyl or tap a button to catch it up.")
+                Text("Music uses iOS Now Playing. Vinyl adds its own controls for Spotify. Turn on Also Show for Music to see Vinyl’s record alongside the system player. Open Vinyl or tap a control to refresh it.")
             } else {
                 Text("Live Activities aren't available on this device, or they're turned off for Vinyl in Settings. On iPad, Vinyl's full-screen display does the same job.")
             }
